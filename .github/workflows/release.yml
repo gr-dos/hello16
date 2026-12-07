@@ -7,6 +7,9 @@ name: release
 # adds whatever is missing. A new version is tagged at the merge commit;
 # a retry after a partial failure builds the commit already tagged and
 # never moves the tag. Recovery is described in README.md, rule 7.
+#
+# It can also be run by hand (workflow_dispatch), but only on main:
+# scripts/release refuses any other ref before anything is published.
 
 on:
   push:
@@ -23,13 +26,19 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    # bash -eo pipefail, so no step can hide a failure in a pipeline.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
       # Run this commit's scripts/release even when building an older,
-      # already tagged commit.
+      # already tagged commit. A failed plan fails the step (and the run)
+      # and writes no action, so nothing after it runs; tests/release.sh
+      # runs this step's script to check that.
       - name: Plan
         id: plan
         env:
@@ -37,9 +46,10 @@ jobs:
         run: |
           cp scripts/release "$RUNNER_TEMP/release"
           version=$(cat VERSION)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          sh "$RUNNER_TEMP/release" plan "$version" \
-            hello.exe asm/hello.com | tee -a "$GITHUB_OUTPUT"
+          plan=$(sh "$RUNNER_TEMP/release" plan "$version" \
+            hello.exe asm/hello.com)
+          printf '%s\n' "$plan"
+          printf 'version=%s\n%s\n' "$version" "$plan" >> "$GITHUB_OUTPUT"
 
       - name: Check out the commit to release
         if: steps.plan.outputs.action == 'publish'

@@ -191,23 +191,27 @@ the release is complete it does nothing (as when `VERSION` is
 unchanged). Otherwise the workflow builds and tests the commit to
 release (the merge commit for a new version, or the tagged commit if the
 tag already exists) and `scripts/release publish` adds only what is
-missing: the tag, then the release, then each missing asset. It never
-moves a tag or replaces an uploaded asset. A failed lookup (network,
-authentication, rate limit) fails the run instead of counting as
-"missing". In layout 1 the release attaches only `NAME.exe`, and in
+missing: the tag, then the release, then each missing asset. It checks
+the tag, the release and the assets before it changes anything, and all
+of them again at the end. It never moves a tag or replaces an uploaded
+asset. A failed lookup (network, authentication, rate limit) fails the
+run instead of counting as "missing". Releases are made only from
+`main`: the script refuses any other ref. In layout 1 the release attaches only `NAME.exe`, and in
 layout 2 only `NAME.com`.
 
 `tests/release.sh` tests `scripts/release`'s decisions against stub
-`git` and `gh` (no network, needs `jq`); CI runs it.
+`git` and `gh` (no network, needs `jq`), and runs the workflow's Plan
+step to check that a failed plan fails the run; CI runs it.
 
 **Recovering from a failed release.** Re-run the failed workflow run
 (Actions, "Re-run failed jobs"), or run the release workflow by hand
-(`gh workflow run release.yml`) while `main`'s `VERSION` is still that
-version: it carries on from where the failure stopped. The script stops
-and asks for a person when it finds something it should not fix by
-itself: a draft release or more than one release for the version, an
-asset that did not finish uploading (delete it from the release), or a
-tag at a commit other than the one being released.
+on `main` (`gh workflow run release.yml --ref main`) while `main`'s
+`VERSION` is still that version: it carries on from where the failure
+stopped. The script stops, without changing anything, and asks for a
+person when it finds something it should not fix by itself: a draft
+release, more than one release, or a release without its tag for the
+version, an asset that did not finish uploading (delete it from the
+release), or a tag at a commit other than the one being released.
 
 ## Starting a new utility from this template
 

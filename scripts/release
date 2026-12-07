@@ -22,15 +22,21 @@
 # release, then each ASSET. It never moves or replaces a tag, replaces
 # an uploaded asset, or changes another release. It refuses to go on
 # when the tag names another commit, when the version has a draft
-# release or more than one release, or when an asset of that name exists
-# but did not finish uploading; those need a person.
+# release, more than one release, or a release without a tag, or when
+# an asset of that name exists but did not finish uploading; those need
+# a person. It checks all of this before changing anything, so a refused
+# state is left as it was. At the end it checks the tag, the release and
+# every asset again.
+#
+# Both refuse to run unless GITHUB_REF is refs/heads/main.
 #
 # A lookup that fails (network, authentication, rate limit, ...) fails
 # the script: only a lookup that succeeds and finds nothing counts as
 # missing.
 #
-# Environment: GITHUB_REPOSITORY (OWNER/REPO), GITHUB_SHA (plan), and
-# what gh needs (GH_TOKEN). Needs git with an "origin" remote, gh and jq.
+# Environment: GITHUB_REPOSITORY (OWNER/REPO), GITHUB_REF, GITHUB_SHA
+# (plan), and what gh needs (GH_TOKEN). Needs git with an "origin"
+# remote, gh and jq.
 
 set -eu
 
@@ -100,34 +106,54 @@ missing_assets() {
     done
 }
 
+# on_main: refuse to release from anything but main (a manual run of the
+# workflow can name another branch).
+on_main() {
+    [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+        die "releases are made only from main, not '${GITHUB_REF:-}'"
+}
+
+# inspect TAG ASSET...: look up everything about TAG's release, and
+# refuse a state that needs a person, before anything is changed. Sets
+# have (the tag's commit, or empty), info, state (none or published) and
+# missing (the names of the assets not uploaded, one per line).
+inspect() {
+    tag=$1
+    shift
+    have=$(tag_commit "$tag")
+    info=$(release_info "$tag")
+    state=$(release_state "$info")
+    # A published release always has its tag; GitHub turns a release
+    # whose tag was deleted into a draft (refused by release_state).
+    if [ -z "$have" ] && [ "$state" != none ]; then
+        die "$tag has a release but no tag"
+    fi
+    missing=$(missing_assets "$info" "$@")
+}
+
 plan() {
     [ $# -ge 2 ] || die "usage: scripts/release plan VERSION ASSET..."
     version=$1
     shift
     tag=v$version
     : "${GITHUB_SHA:?}"
+    on_main
 
-    commit=$(tag_commit "$tag")
-    info=$(release_info "$tag")
-    state=$(release_state "$info")
+    inspect "$tag" "$@"
 
-    if [ -z "$commit" ]; then
-        # A published release always has its tag; GitHub turns a release
-        # whose tag was deleted into a draft (refused above).
-        [ "$state" = none ] || die "$tag has a release but no tag"
+    if [ -z "$have" ]; then
         echo "$tag: new, releasing $GITHUB_SHA" >&2
         commit=$GITHUB_SHA
     else
-        if [ "$state" = published ]; then
-            missing=$(missing_assets "$info" "$@")
-            if [ -z "$missing" ]; then
-                echo "$tag is already released" >&2
-                echo action=skip
-                return
-            fi
-            echo "$tag: tagged at $commit, released, missing assets:" $missing >&2
-        else
+        commit=$have
+        if [ "$state" = none ]; then
             echo "$tag: tagged at $commit, no release" >&2
+        elif [ -z "$missing" ]; then
+            echo "$tag is already released" >&2
+            echo action=skip
+            return
+        else
+            echo "$tag: tagged at $commit, released, missing assets:" $missing >&2
         fi
     fi
     echo action=publish
@@ -140,33 +166,38 @@ publish() {
     commit=$2
     shift 2
     tag=v$version
+    on_main
 
     for a; do
         [ -f "$a" ] || die "$a not found"
     done
 
-    have=$(tag_commit "$tag")
+    # Check everything first: a state that is refused changes nothing.
+    inspect "$tag" "$@"
+    if [ -n "$have" ] && [ "$have" != "$commit" ]; then
+        die "$tag is at $have, not $commit; not moving it"
+    fi
+
     if [ -z "$have" ]; then
         echo "creating tag $tag at $commit" >&2
         # Without --force, so this fails rather than moves a tag that
         # appeared since.
         git push origin "$commit:refs/tags/$tag" || die "cannot create tag $tag"
-    elif [ "$have" != "$commit" ]; then
-        die "$tag is at $have, not $commit; not moving it"
     fi
 
-    info=$(release_info "$tag")
-    state=$(release_state "$info")
+    if [ "$state" = none ]; then
+        # Look again: a release may have appeared since.
+        inspect "$tag" "$@"
+        [ "$have" = "$commit" ] || die "$tag is at '$have', not $commit"
+    fi
     if [ "$state" = none ]; then
         echo "creating release $tag" >&2
         gh release create "$tag" --verify-tag --title "$tag" --generate-notes ||
             die "cannot create release $tag"
-        info=$(release_info "$tag")
-        state=$(release_state "$info")
+        inspect "$tag" "$@"
         [ "$state" = published ] || die "release $tag was not created"
     fi
 
-    missing=$(missing_assets "$info" "$@")
     for a; do
         name=$(basename "$a")
         if printf '%s\n' "$missing" | grep -qxF "$name"; then
@@ -178,8 +209,10 @@ publish() {
         fi
     done
 
-    info=$(release_info "$tag")
-    missing=$(missing_assets "$info" "$@")
+    # Check the result as a whole, not only the assets.
+    inspect "$tag" "$@"
+    [ "$have" = "$commit" ] || die "$tag is at '$have' after publishing, not $commit"
+    [ "$state" = published ] || die "$tag has no release after publishing"
     [ -z "$missing" ] || die "still missing after upload:" $missing
     echo "$tag is released" >&2
 }
