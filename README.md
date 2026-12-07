@@ -182,12 +182,32 @@ they start at `0.01` and go `0.02`, `0.03`, ... `1.00`, `1.01`, and so on.
 ### 7. Releases
 
 `.github/workflows/release.yml` runs on every push to `main`, which (by
-rule 3) is always a PR merge. If `VERSION` names a version that has no
-`v<VERSION>` tag yet, it builds and tests `hello.exe`, tags the merge
-commit `v<VERSION>`, and publishes a GitHub release with `hello.exe`
-and `hello.com` attached. If the version is unchanged, it does nothing. To release, bump
-`VERSION` in the PR. In layout 1 the release attaches only `NAME.exe`, and
-in layout 2 only `NAME.com`.
+rule 3) is always a PR merge. To release, bump `VERSION` in the PR.
+
+A release of a version is complete when the tag `v<VERSION>`, a
+published GitHub release for it, and every asset (`hello.exe` and
+`hello.com`) all exist. `scripts/release plan` checks each of them; if
+the release is complete it does nothing (as when `VERSION` is
+unchanged). Otherwise the workflow builds and tests the commit to
+release (the merge commit for a new version, or the tagged commit if the
+tag already exists) and `scripts/release publish` adds only what is
+missing: the tag, then the release, then each missing asset. It never
+moves a tag or replaces an uploaded asset. A failed lookup (network,
+authentication, rate limit) fails the run instead of counting as
+"missing". In layout 1 the release attaches only `NAME.exe`, and in
+layout 2 only `NAME.com`.
+
+`tests/release.sh` tests `scripts/release`'s decisions against stub
+`git` and `gh` (no network, needs `jq`); CI runs it.
+
+**Recovering from a failed release.** Re-run the failed workflow run
+(Actions, "Re-run failed jobs"), or run the release workflow by hand
+(`gh workflow run release.yml`) while `main`'s `VERSION` is still that
+version: it carries on from where the failure stopped. The script stops
+and asks for a person when it finds something it should not fix by
+itself: a draft release or more than one release for the version, an
+asset that did not finish uploading (delete it from the release), or a
+tag at a commit other than the one being released.
 
 ## Starting a new utility from this template
 
@@ -216,10 +236,15 @@ in layout 2 only `NAME.com`.
 - `Makefile`: Open Watcom and libc16 build (`make`, `make test`,
   `make clean`)
 - `scripts/fetch-libc16`: fetch and build the pinned libc16
+- `scripts/release`: decide on and carry out a release (run by
+  `release.yml`)
 - `VERSION`: the version, compiled in and printed by `--version`
 - `tests/run.sh`: the test suite, run under DOSBox-X by `make test`
-- `.github/workflows/ci.yml`: build and test on PRs and pushes to `main`
-- `.github/workflows/release.yml`: tag and release when `VERSION` changes
+- `tests/release.sh`: tests of `scripts/release`, run by CI
+- `.github/workflows/ci.yml`: build and test, and test the release
+  script, on PRs and pushes to `main`
+- `.github/workflows/release.yml`: tag and release when `VERSION` names
+  a version without a complete release
 - `asm/`: the 8086 assembly `hello.com` for layout 3, checked against
   `hello.exe` by `make -C asm test` in CI and released alongside it
   (see `asm/README.md`)

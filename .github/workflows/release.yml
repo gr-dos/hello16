@@ -1,12 +1,17 @@
 name: release
 
 # main only changes by merging a PR, so a push to main is a merge.
-# If VERSION names a version without a tag, tag the merge commit and
-# publish a release with hello.exe and hello.com attached.
+# scripts/release decides what to do: if VERSION has no complete release
+# yet -- the tag v<VERSION>, a published release, and hello.exe and
+# hello.com attached -- it builds and tests the commit to release and
+# adds whatever is missing. A new version is tagged at the merge commit;
+# a retry after a partial failure builds the commit already tagged and
+# never moves the tag. Recovery is described in README.md, rule 7.
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,43 +25,54 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - name: Check version
-        id: version
+      # Run this commit's scripts/release even when building an older,
+      # already tagged commit.
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          cp scripts/release "$RUNNER_TEMP/release"
           version=$(cat VERSION)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-            echo "v$version is already released"
-            echo "new=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "releasing v$version"
-            echo "new=true" >> "$GITHUB_OUTPUT"
-          fi
+          sh "$RUNNER_TEMP/release" plan "$version" \
+            hello.exe asm/hello.com | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check out the commit to release
+        if: steps.plan.outputs.action == 'publish'
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          git checkout --detach "$COMMIT"
+          [ "$(cat VERSION)" = "$VERSION" ] ||
+            { echo "VERSION at $COMMIT is not $VERSION" >&2; exit 1; }
 
       # make fetches the pinned libc16 release (scripts/fetch-libc16) and
       # the Open Watcom snapshot it names.
 
       - name: Install DOSBox-X and NASM
-        if: steps.version.outputs.new == 'true'
+        if: steps.plan.outputs.action == 'publish'
         run: |
           sudo apt-get update
           sudo apt-get install -y dosbox-x nasm
 
       - name: Build and test
-        if: steps.version.outputs.new == 'true'
+        if: steps.plan.outputs.action == 'publish'
         run: |
           make
           make test
           make -C asm test
 
-      - name: Create release
-        if: steps.version.outputs.new == 'true'
+      - name: Publish
+        if: steps.plan.outputs.action == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          gh release create "v$VERSION" hello.exe asm/hello.com \
-            --target "$GITHUB_SHA" \
-            --title "v$VERSION" \
-            --generate-notes
+          sh "$RUNNER_TEMP/release" publish "$VERSION" "$COMMIT" \
+            hello.exe asm/hello.com
