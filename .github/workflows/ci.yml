@@ -31,3 +31,6 @@ jobs:
 
       - name: Build and test hello.com
         run: make -C asm test
+
+      - name: Test the release script
+        run: sh tests/release.sh
