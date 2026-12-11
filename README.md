@@ -195,7 +195,10 @@ missing: the tag, then the release, then each missing asset. It checks
 the tag, the release and the assets before it changes anything, and all
 of them again at the end. It never moves a tag or replaces an uploaded
 asset. A failed lookup (network, authentication, rate limit) fails the
-run instead of counting as "missing". Releases are made only from
+run instead of counting as "missing". GitHub's list of releases can lag
+a change by a few seconds, so after creating the release or uploading,
+the script looks again for up to about 30 seconds before it decides the
+change is missing. Releases are made only from
 `main`: the script refuses any other ref. In layout 1 the release attaches only `NAME.exe`, and in
 layout 2 only `NAME.com`.
 

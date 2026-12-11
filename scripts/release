@@ -34,6 +34,11 @@
 # the script: only a lookup that succeeds and finds nothing counts as
 # missing.
 #
+# GitHub's list of releases can lag a change for a few seconds, so after
+# creating the release or uploading assets, publish looks again, waiting
+# 1, 2, 4, 8 and 16 seconds between looks (times RELEASE_WAIT, default
+# 1; the tests set 0), before deciding that the change is not there.
+#
 # Environment: GITHUB_REPOSITORY (OWNER/REPO), GITHUB_REF, GITHUB_SHA
 # (plan), and what gh needs (GH_TOKEN). Needs git with an "origin"
 # remote, gh and jq.
@@ -131,6 +136,28 @@ inspect() {
     missing=$(missing_assets "$info" "$@")
 }
 
+# wait_for CHECK TAG ASSET...: inspect until the shell function CHECK
+# succeeds, waiting longer each time; fails if it never does. A state
+# inspect refuses (a draft, more than one release, ...) still dies at
+# once.
+wait_for() {
+    check=$1
+    shift
+    delay=1
+    while :; do
+        inspect "$@"
+        "$check" && return 0
+        [ "$delay" -le 16 ] || return 1
+        echo "$tag: not listed yet, looking again in $delay s" >&2
+        sleep $((delay * ${RELEASE_WAIT:-1}))
+        delay=$((delay * 2))
+    done
+}
+
+# CHECKs for wait_for
+created()  { [ "$state" = published ]; }
+complete() { [ "$have" = "$commit" ] && [ "$state" = published ] && [ -z "$missing" ]; }
+
 plan() {
     [ $# -ge 2 ] || die "usage: scripts/release plan VERSION ASSET..."
     version=$1
@@ -194,8 +221,10 @@ publish() {
         echo "creating release $tag" >&2
         gh release create "$tag" --verify-tag --title "$tag" --generate-notes ||
             die "cannot create release $tag"
-        inspect "$tag" "$@"
-        [ "$state" = published ] || die "release $tag was not created"
+        wait_for created "$tag" "$@" || die "release $tag was not created"
+        # The tag may have moved while publish waited: never attach
+        # assets built from COMMIT to a release for another commit.
+        [ "$have" = "$commit" ] || die "$tag is at '$have', not $commit"
     fi
 
     for a; do
@@ -210,7 +239,7 @@ publish() {
     done
 
     # Check the result as a whole, not only the assets.
-    inspect "$tag" "$@"
+    wait_for complete "$tag" "$@" || :
     [ "$have" = "$commit" ] || die "$tag is at '$have' after publishing, not $commit"
     [ "$state" = published ] || die "$tag has no release after publishing"
     [ -z "$missing" ] || die "still missing after upload:" $missing
