@@ -44,6 +44,12 @@ esac
 EOS
 cat > "$work/bin/gh" <<'EOS'
 #!/bin/sh
+# lagged: after a create or upload, the next $(cat $STUB/lag) listings
+# still show the releases as they were before it, as GitHub's can.
+lagged() {
+    cp "$STUB/releases" "$STUB/before"
+    cp "$STUB/lag" "$STUB/lagleft"
+}
 # after CMD: apply the jq filter in $STUB/after_CMD, if any, to the
 # releases: something else changing them behind the script's back.
 after() {
@@ -54,10 +60,17 @@ after() {
 case "$1 $2" in
     "api "*)
         [ "$(cat "$STUB/api_rc")" = 0 ] || { echo "HTTP 401: Bad credentials" >&2; exit 1; }
-        cat "$STUB/releases" ;;
+        n=$(cat "$STUB/lagleft")
+        if [ "$n" -gt 0 ]; then
+            echo $((n - 1)) > "$STUB/lagleft"
+            cat "$STUB/before"
+        else
+            cat "$STUB/releases"
+        fi ;;
     "release create")
         echo "gh $*" >> "$STUB/calls"
         [ "$(cat "$STUB/create_rc")" = 0 ] || exit 1
+        lagged
         jq --arg t "$3" '. + [{tag_name: $t, draft: false, assets: []}]' \
             "$STUB/releases" > "$STUB/r.tmp" && mv "$STUB/r.tmp" "$STUB/releases"
         after create ;;
@@ -66,6 +79,7 @@ case "$1 $2" in
         echo "gh release upload $3 $n" >> "$STUB/calls"
         [ "$(cat "$STUB/upload_rc")" = 0 ] || exit 1
         [ "$(cat "$STUB/upload_fail")" != "$n" ] || exit 1
+        lagged
         jq --arg t "$3" --arg n "$n" \
             'map(if .tag_name == $t then .assets += [{name: $n, state: "uploaded"}] else . end)' \
             "$STUB/releases" > "$STUB/r.tmp" && mv "$STUB/r.tmp" "$STUB/releases"
@@ -85,7 +99,8 @@ GITHUB_REPOSITORY=gr-dos/hello16
 GITHUB_SHA=$HEAD
 GITHUB_REF=refs/heads/main
 STUB=$work/stub
-export PATH GITHUB_REPOSITORY GITHUB_SHA GITHUB_REF STUB
+RELEASE_WAIT=0
+export PATH GITHUB_REPOSITORY GITHUB_SHA GITHUB_REF STUB RELEASE_WAIT
 
 # reset: no tags, no releases, every call succeeds
 reset() {
@@ -96,6 +111,8 @@ reset() {
     echo '[]' > "$STUB/releases"
     for f in tags_rc api_rc push_rc create_rc upload_rc; do echo 0 > "$STUB/$f"; done
     : > "$STUB/upload_fail"
+    echo 0 > "$STUB/lag"
+    echo 0 > "$STUB/lagleft"
 }
 
 tag()     { printf '%s\trefs/tags/%s\n' "$2" "$1" >> "$STUB/tags"; }
@@ -415,6 +432,53 @@ expect_fail "assets gone by the end" "still missing after upload"
 reset; echo '[]' > "$STUB/after_create"
 run publish 0.01 $HEAD $ASSETS
 expect_fail "release not there after creating it" "was not created"
+
+# GitHub's list of releases lagging a create or an upload. publish looks
+# six times in all (waiting 1, 2, 4, 8, 16 s between looks; no time
+# here), so a lag of five listings is waited out and one of six is not.
+
+reset; echo 5 > "$STUB/lag"
+run publish 0.01 $HEAD $ASSETS
+expect_ok "publish waits out a lagging release list" ""
+calls "publish waits out a lagging release list" <<EOS
+git push origin $HEAD:refs/tags/v0.01
+gh release create v0.01 --verify-tag --title v0.01 --generate-notes
+gh release upload v0.01 hello.exe
+gh release upload v0.01 hello.com
+EOS
+if grep -q 'not listed yet' "$work/err"; then ok; else not_ok "lag: no 'not listed yet' message"; fi
+run plan 0.01 $ASSETS
+expect_ok "then the lagged release is complete" "action=skip"
+
+reset; echo 6 > "$STUB/lag"
+run publish 0.01 $HEAD $ASSETS
+expect_fail "a release list that lags too long fails" "was not created"
+calls "a release list that lags too long fails" <<EOS
+git push origin $HEAD:refs/tags/v0.01
+gh release create v0.01 --verify-tag --title v0.01 --generate-notes
+EOS
+
+# What such a failure leaves (as crttest16's v0.01 run did): tag and
+# release made, nothing uploaded. The next run uploads the assets and
+# nothing else.
+echo 0 > "$STUB/lag"; echo 0 > "$STUB/lagleft"; : > "$STUB/calls"
+run plan 0.01 $ASSETS
+expect_ok "after a lagged creation, the retry is planned" "action=publish
+commit=$HEAD"
+run publish 0.01 $HEAD $ASSETS
+expect_ok "after a lagged creation, the retry uploads" ""
+calls "after a lagged creation, the retry uploads" <<EOS
+gh release upload v0.01 hello.exe
+gh release upload v0.01 hello.com
+EOS
+
+reset; tag v0.01 $TAGGED; rel v0.01 false; echo 5 > "$STUB/lag"
+run publish 0.01 $TAGGED $ASSETS
+expect_ok "publish waits out a list lagging an upload" ""
+
+reset; tag v0.01 $TAGGED; rel v0.01 false; echo 6 > "$STUB/lag"
+run publish 0.01 $TAGGED $ASSETS
+expect_fail "a list lagging an upload too long fails" "still missing after upload"
 
 reset
 run publish 0.01 $HEAD "$work/files/missing.zip"
