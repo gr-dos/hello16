@@ -73,6 +73,8 @@ case "$1 $2" in
         lagged
         jq --arg t "$3" '. + [{tag_name: $t, draft: false, assets: []}]' \
             "$STUB/releases" > "$STUB/r.tmp" && mv "$STUB/r.tmp" "$STUB/releases"
+        # retag: someone moves the tag as the release is created
+        [ ! -f "$STUB/retag" ] || cp "$STUB/retag" "$STUB/tags"
         after create ;;
     "release upload")
         n=$(basename "$4")
@@ -471,6 +473,19 @@ calls "after a lagged creation, the retry uploads" <<EOS
 gh release upload v0.01 hello.exe
 gh release upload v0.01 hello.com
 EOS
+
+# The tag moving to another commit while publish waits for the release
+# to be listed, with and without a lag: nothing is uploaded.
+for lag in 0 3; do
+    reset; echo $lag > "$STUB/lag"
+    printf '%s\trefs/tags/v0.01\n' $TAGGED > "$STUB/retag"
+    run publish 0.01 $HEAD $ASSETS
+    expect_fail "tag moved after creating the release (lag $lag)" "v0.01 is at '$TAGGED', not $HEAD"
+    calls "tag moved after creating the release (lag $lag)" <<EOS
+git push origin $HEAD:refs/tags/v0.01
+gh release create v0.01 --verify-tag --title v0.01 --generate-notes
+EOS
+done
 
 reset; tag v0.01 $TAGGED; rel v0.01 false; echo 5 > "$STUB/lag"
 run publish 0.01 $TAGGED $ASSETS

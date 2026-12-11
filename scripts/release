@@ -222,6 +222,9 @@ publish() {
         gh release create "$tag" --verify-tag --title "$tag" --generate-notes ||
             die "cannot create release $tag"
         wait_for created "$tag" "$@" || die "release $tag was not created"
+        # The tag may have moved while publish waited: never attach
+        # assets built from COMMIT to a release for another commit.
+        [ "$have" = "$commit" ] || die "$tag is at '$have', not $commit"
     fi
 
     for a; do
